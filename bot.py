@@ -179,21 +179,46 @@ def write_with_claude(mode, data, now):
         "type": "web_search_20250305", "name": "web_search", "max_uses": 6,
         "user_location": {"type": "approximate", "country": "FR", "timezone": "Europe/Paris"},
     }]
-    for _ in range(4):  # gère pause_turn
-        resp = client.messages.create(model=MODEL, max_tokens=2500, system=SYSTEM,
-                                      messages=messages, tools=tools)
-        if resp.stop_reason != "pause_turn":
-            break
-        messages.append({"role": "assistant", "content": resp.content})
+    def run_once():
+        msgs = list(messages)
+        resp = None
+        for _ in range(4):  # gère pause_turn
+            resp = client.messages.create(model=MODEL, max_tokens=4000, system=SYSTEM,
+                                          messages=msgs, tools=tools)
+            if resp.stop_reason != "pause_turn":
+                break
+            msgs.append({"role": "assistant", "content": resp.content})
+        return resp
 
-    # on ne garde que le texte APRÈS la dernière recherche (avant = « je vais chercher… »)
-    blocks = resp.content
-    last_tool = max((i for i, b in enumerate(blocks) if b.type == "web_search_tool_result"), default=-1)
-    text = "".join(b.text for b in blocks[last_tool + 1:] if b.type == "text").strip()
+    def extract(resp):
+        # on regroupe les blocs de texte consécutifs ; on garde le dernier groupe substantiel
+        runs, cur = [], []
+        for b in resp.content:
+            if b.type == "text":
+                cur.append(b.text)
+            elif cur:
+                runs.append("".join(cur).strip())
+                cur = []
+        if cur:
+            runs.append("".join(cur).strip())
+        runs = [r for r in runs if r]
+        big = [r for r in runs if len(r) > 200]
+        return (big or runs or [""])[-1]
+
+    text = ""
+    for attempt in range(2):
+        resp = run_once()
+        text = extract(resp)
+        if text:
+            break
+        kinds = [b.type for b in resp.content]
+        print(f"Réponse vide (tentative {attempt + 1}) stop_reason={resp.stop_reason} blocs={kinds}",
+              file=sys.stderr)
     if not text:
         raise RuntimeError("Réponse vide du modèle")
+
     sources, seen = [], set()
-    for b in blocks:
+    for b in resp.content:
         if b.type == "text":
             for c in getattr(b, "citations", None) or []:
                 url = getattr(c, "url", None)
