@@ -10,7 +10,7 @@ Publie automatiquement dans `#news-marchés` (Discord) :
 | Dimanche 19h00 | La semaine à venir |
 
 Les chiffres viennent de Yahoo Finance (via `yfinance`). Le texte est rédigé par Claude à partir de recherches web ;
-chaque post cite ses sources et rappelle que ce n'est pas un conseil financier.
+chaque post rappelle que ce n'est pas un conseil financier.
 
 ## Mise en place (≈ 15 min)
 

@@ -17,7 +17,6 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 PARIS = ZoneInfo("Europe/Paris")
@@ -230,9 +229,6 @@ def build_post(mode, data, text, sources, now):
         next_monday = now.date() + timedelta(days=7 - now.weekday())
         title += f" — semaine du {fr_date(next_monday)}"
     parts.append(text)
-    if sources:
-        links = " • ".join(f"[{urlparse(u).netloc.replace('www.', '')}]({u})" for u in sources)
-        parts.append(f"\n*Sources : {links}*")
     return title, "\n".join(parts)[:4000]
 
 
