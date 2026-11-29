@@ -1,0 +1,67 @@
+name: NEVO news
+
+# Les horaires GitHub sont en UTC. Chaque post est programmé 2 fois (heure d'hiver / d'été) ;
+# le script ne publie que si l'heure de Paris correspond (--only-paris-hour).
+on:
+  schedule:
+    # Récap de la veille : lun-ven 8h Paris
+    - cron: "0 6 * * 1-5"
+    - cron: "0 7 * * 1-5"
+    # Agenda du jour : lun-ven 8h30 Paris
+    - cron: "30 6 * * 1-5"
+    - cron: "30 7 * * 1-5"
+    # Bilan de la semaine : samedi 9h Paris
+    - cron: "0 7 * * 6"
+    - cron: "0 8 * * 6"
+    # Semaine à venir : dimanche 19h Paris
+    - cron: "0 17 * * 0"
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Type de post (test manuel)"
+        type: choice
+        options: [recap, agenda, weekly_review, week_ahead]
+        default: recap
+      dry_run:
+        description: "Test sans publier sur Discord"
+        type: boolean
+        default: true
+
+concurrency:
+  group: nevo-news
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Publier
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_DRY: ${{ github.event.inputs.dry_run }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            ARGS="--mode $INPUT_MODE"
+            [ "$INPUT_DRY" = "true" ] && ARGS="$ARGS --dry-run"
+            python bot.py $ARGS
+          else
+            case "$SCHEDULE" in
+              "0 6 * * 1-5"|"0 7 * * 1-5")   python bot.py --mode recap         --only-paris-hour 8 ;;
+              "30 6 * * 1-5"|"30 7 * * 1-5") python bot.py --mode agenda        --only-paris-hour 8 ;;
+              "0 7 * * 6"|"0 8 * * 6")       python bot.py --mode weekly_review --only-paris-hour 9 ;;
+              "0 17 * * 0"|"0 18 * * 0")     python bot.py --mode week_ahead    --only-paris-hour 19 ;;
+              *) echo "Planification inconnue : $SCHEDULE"; exit 1 ;;
+            esac
+          fi

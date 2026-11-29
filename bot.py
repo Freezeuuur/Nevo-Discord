@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""NEVO news bot : publie sur Discord les récaps / agendas de marché en français.
+
+Modes :
+  recap         lun-ven matin : clôtures de la dernière séance + pourquoi ça a bougé
+  agenda        lun-ven matin : les annonces importantes du jour
+  weekly_review samedi        : bilan de la semaine
+  week_ahead    dimanche soir : les gros rendez-vous de la semaine suivante
+
+Les CHIFFRES (clôtures, variations) viennent des données de marché, jamais du modèle.
+Le modèle ne rédige que le commentaire et l'agenda, à partir de recherches web.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+PARIS = ZoneInfo("Europe/Paris")
+MODEL = os.environ.get("NEVO_MODEL", "claude-sonnet-5-5")
+MINT = 0x72EDAA
+
+# Marchés suivis : nom affiché -> symbole Yahoo Finance
+MARKETS = {
+    "Nasdaq": "^IXIC",
+    "S&P 500": "^GSPC",
+    "Or": "GC=F",
+    "Bitcoin": "BTC-USD",
+}
+
+JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+        "septembre", "octobre", "novembre", "décembre"]
+
+DISCLAIMER = "NEVO • Information uniquement, pas un conseil financier."
+
+
+def fr_date(d):
+    return f"{JOURS[d.weekday()]} {d.day} {MOIS[d.month - 1]}"
+
+
+def fr_num(x, decimals=2):
+    s = f"{x:,.{decimals}f}"
+    return s.replace(",", " ").replace(".", ",")
+
+
+# ---------------------------------------------------------------- données
+def fetch_market_data():
+    """Retourne {nom: {last_date, last, prev, d1_pct, w_pct}} (dernière séance COMPLÈTE)."""
+    import yfinance as yf
+
+    today_utc = datetime.now(timezone.utc).date()
+    out = {}
+    for name, sym in MARKETS.items():
+        hist = None
+        for attempt in range(4):  # Yahoo refuse parfois : on réessaie
+            try:
+                hist = yf.Ticker(sym).history(period="1mo", interval="1d", auto_adjust=False)
+                if len(hist):
+                    break
+            except Exception as e:
+                print(f"{sym} tentative {attempt + 1} : {e}", file=sys.stderr)
+            time.sleep(5 * (attempt + 1))
+        if hist is None or not len(hist):
+            raise RuntimeError(f"Aucune donnée Yahoo pour {name} ({sym})")
+        closes = hist["Close"].dropna()
+        # on retire la bougie du jour (incomplète pour BTC / or)
+        closes = closes[[d.date() < today_utc for d in closes.index]]
+        if len(closes) < 3:
+            raise RuntimeError(f"Pas assez de données pour {name} ({sym})")
+        last_date = closes.index[-1].date()
+        last, prev = float(closes.iloc[-1]), float(closes.iloc[-2])
+        # variation hebdo : dernier cours vs dernier cours <= (date - 7 jours)
+        ref_cut = last_date - timedelta(days=7)
+        ref = closes[[d.date() <= ref_cut for d in closes.index]]
+        week_ref = float(ref.iloc[-1]) if len(ref) else float(closes.iloc[0])
+        out[name] = {
+            "last_date": last_date.isoformat(),
+            "last": last,
+            "prev": prev,
+            "d1_pct": (last / prev - 1) * 100,
+            "w_pct": (last / week_ref - 1) * 100,
+        }
+    return out
+
+
+def mock_market_data():
+    last_date = (datetime.now(PARIS).date() - timedelta(days=1)).isoformat()
+    fake = {"Nasdaq": (23200.5, 0.42, 1.8), "S&P 500": (6812.3, 0.31, 1.1),
+            "Or": (4215.0, -0.55, 2.3), "Bitcoin": (91200.0, -1.9, -4.2)}
+    return {k: {"last_date": last_date, "last": v[0], "prev": v[0] / (1 + v[1] / 100),
+                "d1_pct": v[1], "w_pct": v[2]} for k, v in fake.items()}
+
+
+def ref_date(data):
+    """Date de référence = dernière séance des indices américains."""
+    return data["S&P 500"]["last_date"]
+
+
+def market_table(data, weekly=False):
+    key = "w_pct" if weekly else "d1_pct"
+    ref = ref_date(data)
+    lines = []
+    for name, d in data.items():
+        pct = d[key]
+        dot = "🟢" if pct >= 0 else "🔴"
+        dec = 0 if d["last"] > 10000 else 2
+        row = f"{dot} **{name}** : {fr_num(d['last'], dec)} ({pct:+.2f} %)".replace(".", ",")
+        if not weekly and d["last_date"] != ref:
+            row += f" · journée du {fr_date(datetime.fromisoformat(d['last_date']))}"
+        lines.append(row)
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- rédaction
+SYSTEM = """Tu es la plume de NEVO, une communauté francophone de trading sur Discord.
+Ton : direct, clair, énergique mais sérieux. Tutoiement collectif évité : écris à l'impersonnel ou au « on ».
+Règles strictes :
+- Tu écris en français.
+- Tu t'appuies sur des recherches web (sources financières fiables). N'invente rien.
+- Les chiffres de marché fournis dans le bloc DONNÉES sont la référence : ne les recalcule pas, ne les contredis pas.
+- N'avance un autre chiffre (taux, prévision, résultat) que s'il vient d'une source trouvée. Si tu n'es pas sûr, ne le mets pas.
+- Jamais de conseil d'investissement : pas de « acheter », « vendre », « bon moment pour », pas de prévision de cours.
+- Pas de phrase d'introduction ni de conclusion, pas de titre : uniquement le contenu du post.
+- Format Discord : puces « • », 4 à 7 puces maximum, 1 à 2 phrases chacune, **gras** pour l'essentiel. Maximum 1500 caractères.
+- Les heures sont en heure de Paris."""
+
+MODE_PROMPTS = {
+    "recap": (
+        "Écris la section « Pourquoi ça a bougé » : les 4 à 6 faits marquants qui expliquent les "
+        "mouvements de la dernière séance (indices américains, or, Bitcoin) : statistiques, banques "
+        "centrales, résultats d'entreprises, actualité géopolitique. Associe si possible chaque fait "
+        "au marché concerné."
+    ),
+    "agenda": (
+        "Écris l'agenda du jour : les annonces importantes d'aujourd'hui qui peuvent faire bouger les "
+        "marchés (publications macro-économiques américaines et européennes, discours de banquiers "
+        "centraux, grosses publications de résultats, événements crypto/or notables), avec l'heure de "
+        "Paris quand elle est connue. Classe par heure. S'il n'y a rien de majeur, dis-le en une phrase."
+    ),
+    "weekly_review": (
+        "Écris le bilan de la semaine : les 4 à 6 grands thèmes qui ont fait bouger les marchés "
+        "(indices américains, or, Bitcoin) cette semaine, dans l'ordre d'importance."
+    ),
+    "week_ahead": (
+        "Écris la semaine à venir : les gros rendez-vous de la semaine prochaine pouvant faire bouger "
+        "les marchés (statistiques macro américaines, réunions et discours de banques centrales, "
+        "résultats d'entreprises majeures, événements crypto/or). Organise par jour (lundi, mardi...) "
+        "avec les heures de Paris quand elles sont connues. Signale les jours fériés de marché."
+    ),
+}
+
+TITLES = {
+    "recap": "📊 Récap de marché",
+    "agenda": "🗓️ Agenda du jour",
+    "weekly_review": "📈 Bilan de la semaine",
+    "week_ahead": "🔭 La semaine à venir",
+}
+
+
+def write_with_claude(mode, data, now):
+    import anthropic
+
+    client = anthropic.Anthropic()
+    context = {
+        "date_et_heure_paris": now.strftime("%A %d/%m/%Y %H:%M"),
+        "jour": fr_date(now.date()),
+        "donnees_marches": data,
+    }
+    user = (
+        f"{MODE_PROMPTS[mode]}\n\nDONNÉES :\n{json.dumps(context, ensure_ascii=False, indent=2)}\n\n"
+        "Fais tes recherches puis réponds uniquement avec le contenu final du post."
+    )
+    messages = [{"role": "user", "content": user}]
+    tools = [{
+        "type": "web_search_20250305", "name": "web_search", "max_uses": 6,
+        "user_location": {"type": "approximate", "country": "FR", "timezone": "Europe/Paris"},
+    }]
+    for _ in range(4):  # gère pause_turn
+        resp = client.messages.create(model=MODEL, max_tokens=2500, system=SYSTEM,
+                                      messages=messages, tools=tools)
+        if resp.stop_reason != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": resp.content})
+
+    # on ne garde que le texte APRÈS la dernière recherche (avant = « je vais chercher… »)
+    blocks = resp.content
+    last_tool = max((i for i, b in enumerate(blocks) if b.type == "web_search_tool_result"), default=-1)
+    text = "".join(b.text for b in blocks[last_tool + 1:] if b.type == "text").strip()
+    if not text:
+        raise RuntimeError("Réponse vide du modèle")
+    sources, seen = [], set()
+    for b in blocks:
+        if b.type == "text":
+            for c in getattr(b, "citations", None) or []:
+                url = getattr(c, "url", None)
+                if url and url not in seen:
+                    seen.add(url)
+                    sources.append(url)
+    return text, sources[:4]
+
+
+def mock_write(mode, data, now):
+    return ("• **[MOCK]** Texte de test généré hors ligne pour vérifier la mise en forme.\n"
+            "• Deuxième puce de test : **à 14h30**, publication fictive."), ["https://example.com/article"]
+
+
+# ---------------------------------------------------------------- Discord
+def build_post(mode, data, text, sources, now):
+    weekly = mode in ("weekly_review",)
+    parts = []
+    title = TITLES[mode]
+    if mode in ("recap", "weekly_review"):
+        sess_dt = datetime.fromisoformat(ref_date(data))
+        if mode == "recap":
+            title += f" — clôtures du {fr_date(sess_dt)}"
+        else:
+            title += f" — semaine du {fr_date(sess_dt - timedelta(days=sess_dt.weekday()))}"
+        parts.append(market_table(data, weekly=weekly))
+        parts.append("")
+        parts.append("**Ce qui a fait bouger les marchés**" if mode == "recap"
+                     else "**Les temps forts de la semaine**")
+    elif mode == "agenda":
+        title += f" — {fr_date(now.date())}"
+    else:
+        next_monday = now.date() + timedelta(days=7 - now.weekday())
+        title += f" — semaine du {fr_date(next_monday)}"
+    parts.append(text)
+    if sources:
+        links = " • ".join(f"[{urlparse(u).netloc.replace('www.', '')}]({u})" for u in sources)
+        parts.append(f"\n*Sources : {links}*")
+    return title, "\n".join(parts)[:4000]
+
+
+def post_discord(webhook, title, description):
+    payload = {"embeds": [{
+        "title": title, "description": description, "color": MINT,
+        "footer": {"text": DISCLAIMER},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }]}
+    req = urllib.request.Request(
+        webhook, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "nevo-news-bot/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        r.read()
+
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", required=True, choices=list(TITLES))
+    ap.add_argument("--dry-run", action="store_true", help="affiche le post sans l'envoyer")
+    ap.add_argument("--mock", action="store_true", help="données et texte factices (test hors ligne)")
+    ap.add_argument("--only-paris-hour", type=int, default=None,
+                    help="ne rien faire si l'heure de Paris n'est pas celle-ci (gestion heure d'été/hiver)")
+    args = ap.parse_args()
+
+    now = datetime.now(PARIS)
+    if args.only_paris_hour is not None and now.hour != args.only_paris_hour:
+        print(f"Heure de Paris = {now.hour}h, attendu {args.only_paris_hour}h : rien à faire.")
+        return 0
+
+    data = mock_market_data() if args.mock else fetch_market_data()
+
+    try:
+        text, sources = (mock_write if args.mock else write_with_claude)(args.mode, data, now)
+    except Exception as e:
+        print(f"Rédaction impossible : {e}", file=sys.stderr)
+        if args.mode in ("recap", "weekly_review"):
+            text, sources = "*(Commentaire indisponible aujourd'hui.)*", []  # on publie au moins les chiffres
+        else:
+            return 1
+
+    title, description = build_post(args.mode, data, text, sources, now)
+    if args.dry_run:
+        print(f"# {title}\n\n{description}\n\n— {DISCLAIMER}")
+        return 0
+    webhook = os.environ["DISCORD_WEBHOOK_URL"]
+    post_discord(webhook, title, description)
+    print("Publié :", title)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

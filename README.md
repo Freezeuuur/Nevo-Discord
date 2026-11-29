@@ -1,0 +1,39 @@
+# NEVO news bot
+
+Publie automatiquement dans `#news-marchés` (Discord) :
+
+| Quand (heure de Paris) | Post |
+|---|---|
+| Lun-ven 8h00 | Récap de la veille : Nasdaq, S&P 500, Or, Bitcoin + pourquoi ça a bougé |
+| Lun-ven 8h30 | Agenda du jour : annonces importantes |
+| Samedi 9h00 | Bilan de la semaine |
+| Dimanche 19h00 | La semaine à venir |
+
+Les chiffres viennent de Yahoo Finance (via `yfinance`). Le texte est rédigé par Claude à partir de recherches web ;
+chaque post cite ses sources et rappelle que ce n'est pas un conseil financier.
+
+## Mise en place (≈ 15 min)
+
+1. **Webhook Discord** : crée le salon `#news-marchés` > Modifier le salon > Intégrations > Webhooks > Nouveau webhook > *Copier l'URL du webhook*.
+2. **Clé API Claude** : console.anthropic.com > API keys > Create key. Ajoute un peu de crédit (quelques euros suffisent).
+3. **Dépôt GitHub** : crée un dépôt **privé**, dépose-y ce dossier (`bot.py`, `requirements.txt`, `.github/workflows/news.yml`).
+4. **Secrets** : dépôt > Settings > Secrets and variables > Actions > New repository secret :
+   - `DISCORD_WEBHOOK_URL` = l'URL du webhook
+   - `ANTHROPIC_API_KEY` = ta clé
+5. **Test** : onglet Actions > « NEVO news » > Run workflow > choisis un type de post, laisse « dry_run » coché : le texte s'affiche dans les logs sans rien publier. Puis relance en décochant dry_run pour publier un vrai post.
+
+Ensuite tout tourne seul.
+
+## Réglages
+
+- Marchés suivis : dictionnaire `MARKETS` en haut de `bot.py`.
+- Ton, nombre de puces, consignes : `SYSTEM` et `MODE_PROMPTS` dans `bot.py`.
+- Modèle : variable d'environnement `NEVO_MODEL` (défaut `claude-sonnet-5-5`).
+- Horaires : bloc `schedule` de `.github/workflows/news.yml` (UTC ; chaque horaire est mis deux fois pour l'heure d'été/d'hiver).
+
+## Coût et limites
+
+- Environ 5 à 10 € par mois en API Claude (recherche web comprise), selon le modèle.
+- GitHub peut retarder une tâche planifiée de quelques minutes.
+- Si Yahoo Finance bloque temporairement (ça arrive depuis les serveurs GitHub), le post du jour échoue : GitHub t'envoie un e-mail d'erreur et tu peux relancer à la main (Run workflow).
+- Test hors ligne : `python bot.py --mode recap --mock --dry-run`.
