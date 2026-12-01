@@ -35,6 +35,17 @@ JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
         "septembre", "octobre", "novembre", "décembre"]
 
+STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+
+# Créneaux de publication (heure de Paris) : (jours de semaine 0=lundi, début, fin).
+# Un post est "dû" dès le début du créneau et jusqu'à la fin, une seule fois par jour.
+WINDOWS = {
+    "recap":         ({0, 1, 2, 3, 4}, (8, 0), (12, 0)),
+    "agenda":        ({0, 1, 2, 3, 4}, (8, 30), (14, 0)),
+    "weekly_review": ({5}, (9, 0), (20, 0)),
+    "week_ahead":    ({6}, (19, 0), (23, 30)),
+}
+
 DISCLAIMER = "NEVO • Information uniquement, pas un conseil financier."
 
 
@@ -45,6 +56,32 @@ def fr_date(d):
 def fr_num(x, decimals=2):
     s = f"{x:,.{decimals}f}"
     return s.replace(",", " ").replace(".", ",")
+
+
+# ---------------------------------------------------------------- planification
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def mark_posted(mode, now):
+    state = load_state()
+    state[mode] = now.date().isoformat()
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+
+
+def due_modes(now, state):
+    """Posts à publier maintenant : dans leur créneau et pas encore publiés aujourd'hui."""
+    out = []
+    t = (now.hour, now.minute)
+    for mode, (days, start, end) in WINDOWS.items():
+        if now.weekday() in days and start <= t < end and state.get(mode) != now.date().isoformat():
+            out.append(mode)
+    return out
 
 
 # ---------------------------------------------------------------- données
@@ -273,7 +310,11 @@ def post_discord(webhook, title, description):
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", required=True, choices=list(TITLES))
+    ap.add_argument("--mode", choices=list(TITLES))
+    ap.add_argument("--due", action="store_true",
+                    help="affiche les posts à publier maintenant (séparés par des espaces) et quitte")
+    ap.add_argument("--mark", action="store_true",
+                    help="après publication, note dans state.json que ce post est fait aujourd'hui")
     ap.add_argument("--dry-run", action="store_true", help="affiche le post sans l'envoyer")
     ap.add_argument("--mock", action="store_true", help="données et texte factices (test hors ligne)")
     ap.add_argument("--only-paris-hour", type=int, default=None,
@@ -281,6 +322,11 @@ def main():
     args = ap.parse_args()
 
     now = datetime.now(PARIS)
+    if args.due:
+        print(" ".join(due_modes(now, load_state())))
+        return 0
+    if not args.mode:
+        ap.error("--mode est requis (sauf avec --due)")
     if args.only_paris_hour is not None and now.hour != args.only_paris_hour:
         print(f"Heure de Paris = {now.hour}h, attendu {args.only_paris_hour}h : rien à faire.")
         return 0
@@ -303,6 +349,8 @@ def main():
     webhook = os.environ["DISCORD_WEBHOOK_URL"]
     post_discord(webhook, title, description)
     print("Publié :", title)
+    if args.mark:
+        mark_posted(args.mode, now)
     return 0
 
 

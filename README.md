@@ -29,11 +29,11 @@ Ensuite tout tourne seul.
 - Marchés suivis : dictionnaire `MARKETS` en haut de `bot.py`.
 - Ton, nombre de puces, consignes : `SYSTEM` et `MODE_PROMPTS` dans `bot.py`.
 - Modèle : variable d'environnement `NEVO_MODEL` (défaut `claude-sonnet-5-5`).
-- Horaires : bloc `schedule` de `.github/workflows/news.yml` (UTC ; chaque horaire est mis deux fois pour l'heure d'été/d'hiver).
+- Horaires : créneaux `WINDOWS` dans `bot.py` (heure de Paris, gère l'heure d'été/d'hiver tout seul). Le workflow se lance toutes les 20 min et publie dès qu'un créneau est ouvert, une seule fois par jour (`state.json`). Si GitHub retarde, le post part simplement plus tard dans la plage prévue.
 
 ## Coût et limites
 
 - Environ 5 à 10 € par mois en API Claude (recherche web comprise), selon le modèle.
-- GitHub peut retarder une tâche planifiée de quelques minutes.
+- GitHub peut retarder ou sauter des lancements planifiés : c'est pour ça que le workflow se relance toutes les 20 min. Chaque post enregistre aussi un petit commit (`state.json`), ce qui garde le dépôt actif (GitHub désactive les tâches planifiées d'un dépôt public inactif depuis 60 jours).
 - Si Yahoo Finance bloque temporairement (ça arrive depuis les serveurs GitHub), le post du jour échoue : GitHub t'envoie un e-mail d'erreur et tu peux relancer à la main (Run workflow).
 - Test hors ligne : `python bot.py --mode recap --mock --dry-run`.
