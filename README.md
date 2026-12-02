@@ -37,3 +37,20 @@ Ensuite tout tourne seul.
 - GitHub peut retarder ou sauter des lancements planifiés : c'est pour ça que le workflow se relance toutes les 20 min. Chaque post enregistre aussi un petit commit (`state.json`), ce qui garde le dépôt actif (GitHub désactive les tâches planifiées d'un dépôt public inactif depuis 60 jours).
 - Si Yahoo Finance bloque temporairement (ça arrive depuis les serveurs GitHub), le post du jour échoue : GitHub t'envoie un e-mail d'erreur et tu peux relancer à la main (Run workflow).
 - Test hors ligne : `python bot.py --mode recap --mock --dry-run`.
+
+## Déclenchement fiable (cron externe)
+
+Les lancements planifiés de GitHub peuvent être retardés ou sautés (c'est documenté). Pour des posts à l'heure exacte,
+un service de cron gratuit (cron-job.org) appelle l'API GitHub. 4 tâches, fuseau Europe/Paris :
+
+| Quand | Corps de la requête (`mode`) |
+|---|---|
+| Lun-ven 08:00 | `recap` |
+| Lun-ven 08:30 | `agenda` |
+| Samedi 09:00 | `weekly_review` |
+| Dimanche 19:00 | `week_ahead` |
+
+Chaque tâche : `POST https://api.github.com/repos/Freezeuuur/Nevo-Discord/actions/workflows/news.yml/dispatches`
+- En-têtes : `Authorization: Bearer <TOKEN>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: nevo-cron`, `Content-Type: application/json`
+- Corps : `{"ref":"main","inputs":{"mode":"recap","dry_run":"false"}}`
+- `<TOKEN>` : jeton GitHub « fine-grained », limité à ce seul dépôt, permission **Actions : Read and write**.

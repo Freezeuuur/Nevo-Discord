@@ -1,8 +1,9 @@
 name: NEVO news
 
-# GitHub lance les tâches planifiées avec du retard (parfois plusieurs heures) et en saute parfois.
-# On lance donc le workflow toutes les 20 min dans les plages utiles ; le script (bot.py --due)
-# décide s'il y a un post à publier (créneaux dans bot.py) et state.json évite les doublons.
+# Déclencheur principal : un service de cron externe appelle workflow_dispatch à l'heure exacte
+# (voir README). Filet de sécurité : GitHub lance aussi le workflow toutes les 20 min ; mais ses
+# lancements planifiés sont souvent retardés ou sautés. bot.py --due décide quoi publier
+# (créneaux dans bot.py) et state.json évite les doublons dans tous les cas.
 on:
   schedule:
     - cron: "*/20 6-13 * * 1-5"   # lun-ven (UTC) : récap + agenda
@@ -67,17 +68,15 @@ jobs:
           INPUT_DRY: ${{ github.event.inputs.dry_run }}
         run: |
           for MODE in $MODES; do
-            if [ "$EVENT" = "workflow_dispatch" ]; then
-              ARGS="--mode $MODE"
-              [ "$INPUT_DRY" = "true" ] && ARGS="$ARGS --dry-run"
-              python bot.py $ARGS
+            if [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_DRY" = "true" ]; then
+              python bot.py --mode "$MODE" --dry-run
             else
               python bot.py --mode "$MODE" --mark
             fi
           done
 
       - name: Enregistrer l'état (anti-doublons)
-        if: github.event_name == 'schedule' && steps.due.outputs.modes != ''
+        if: steps.due.outputs.modes != '' && github.event.inputs.dry_run != 'true'
         run: |
           git config user.name "nevo-news-bot"
           git config user.email "nevo-news-bot@users.noreply.github.com"
