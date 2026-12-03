@@ -40,10 +40,10 @@ STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.jso
 # Créneaux de publication (heure de Paris) : (jours de semaine 0=lundi, début, fin).
 # Un post est "dû" dès le début du créneau et jusqu'à la fin, une seule fois par jour.
 WINDOWS = {
-    "recap":         ({0, 1, 2, 3, 4}, (8, 0), (12, 0)),
-    "agenda":        ({0, 1, 2, 3, 4}, (8, 30), (14, 0)),
-    "weekly_review": ({5}, (9, 0), (20, 0)),
-    "week_ahead":    ({6}, (19, 0), (23, 30)),
+    "recap":         ({0, 1, 2, 3, 4}, (7, 0), (18, 0)),
+    "agenda":        ({0, 1, 2, 3, 4}, (7, 0), (14, 0)),
+    "weekly_review": ({5}, (7, 0), (23, 59)),
+    "week_ahead":    ({6}, (12, 0), (23, 59)),
 }
 
 DISCLAIMER = "NEVO • Information uniquement, pas un conseil financier."
@@ -313,6 +313,8 @@ def main():
     ap.add_argument("--mode", choices=list(TITLES))
     ap.add_argument("--due", action="store_true",
                     help="affiche les posts à publier maintenant (séparés par des espaces) et quitte")
+    ap.add_argument("--skip-if-posted", action="store_true",
+                    help="ne rien faire si ce post a déjà été publié aujourd'hui")
     ap.add_argument("--mark", action="store_true",
                     help="après publication, note dans state.json que ce post est fait aujourd'hui")
     ap.add_argument("--dry-run", action="store_true", help="affiche le post sans l'envoyer")
@@ -327,6 +329,9 @@ def main():
         return 0
     if not args.mode:
         ap.error("--mode est requis (sauf avec --due)")
+    if args.skip_if_posted and load_state().get(args.mode) == now.date().isoformat():
+        print(f"{args.mode} déjà publié aujourd'hui : rien à faire.")
+        return 0
     if args.only_paris_hour is not None and now.hour != args.only_paris_hour:
         print(f"Heure de Paris = {now.hour}h, attendu {args.only_paris_hour}h : rien à faire.")
         return 0

@@ -20,6 +20,10 @@ on:
         description: "Test sans publier sur Discord"
         type: boolean
         default: true
+      force:
+        description: "Publier même si ce post a déjà été publié aujourd'hui"
+        type: boolean
+        default: false
 
 concurrency:
   group: nevo-news
@@ -66,10 +70,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           MODES: ${{ steps.due.outputs.modes }}
           INPUT_DRY: ${{ github.event.inputs.dry_run }}
+          INPUT_FORCE: ${{ github.event.inputs.force }}
         run: |
           for MODE in $MODES; do
             if [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_DRY" = "true" ]; then
               python bot.py --mode "$MODE" --dry-run
+            elif [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_FORCE" != "true" ]; then
+              python bot.py --mode "$MODE" --mark --skip-if-posted
             else
               python bot.py --mode "$MODE" --mark
             fi
