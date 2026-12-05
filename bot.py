@@ -47,6 +47,7 @@ WINDOWS = {
     "agenda":        ({0, 1, 2, 3, 4}, (8, 45), (14, 0)),
     "weekly_review": ({5}, (9, 15), (23, 59)),
     "week_ahead":    ({6}, (19, 15), (23, 59)),
+    "question":      ({0, 1, 2, 3, 4, 5, 6}, (12, 15), (22, 0)),  # cron externe : 12h00
 }
 
 DISCLAIMER = "NEVO • Information uniquement, pas un conseil financier."
@@ -70,9 +71,13 @@ def load_state():
         return {}
 
 
-def mark_posted(mode, now):
+def mark_posted(mode, now, question=None):
     state = load_state()
     state[mode] = now.date().isoformat()
+    if question:
+        hist = state.get("question_history", [])
+        hist.append(question)
+        state["question_history"] = hist[-QUESTION_HISTORY_MAX:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, sort_keys=True)
 
@@ -82,6 +87,8 @@ def due_modes(now, state):
     out = []
     t = (now.hour, now.minute)
     for mode, (days, start, end) in WINDOWS.items():
+        if mode == "question" and not os.environ.get("DISCORD_WEBHOOK_QUESTION"):
+            continue  # pas de webhook configuré : on ne tente pas (évite des échecs en boucle)
         if now.weekday() in days and start <= t < end and state.get(mode) != now.date().isoformat():
             out.append(mode)
     return out
@@ -198,7 +205,20 @@ TITLES = {
     "agenda": "🗓️ Agenda du jour",
     "weekly_review": "📈 Bilan de la semaine",
     "week_ahead": "🔭 La semaine à venir",
+    "question": "❓ Question du jour",
 }
+
+# Thème de la question selon le jour de la semaine (0 = lundi)
+QUESTION_THEMES = {
+    0: "trading : analyse technique, lecture de graphique, construction d'un setup",
+    1: "crypto : Bitcoin, Ethereum, cycles, on-chain, risques propres aux cryptomonnaies",
+    2: "analyse d'entreprise : lire un bilan, valorisation, ratios (PER, marge, dette), avantage concurrentiel",
+    3: "investissement long terme : ETF, diversification, DCA, allocation d'actifs, fiscalité de base",
+    4: "psychologie et gestion du risque : taille de position, stop, discipline, erreurs classiques du trader",
+    5: "macro-économie et marchés : taux, inflation, banques centrales, liens entre classes d'actifs",
+    6: "culture trading et débutants : vocabulaire, bonnes pratiques, pièges à éviter, mise en situation",
+}
+QUESTION_HISTORY_MAX = 40
 
 
 def write_with_claude(mode, data, now):
@@ -268,6 +288,32 @@ def write_with_claude(mode, data, now):
     return text, sources[:4]
 
 
+QUESTION_SYSTEM = """Tu animes NEVO, une communauté francophone de trading sur Discord.
+Tu écris UNE question du jour pour lancer la discussion.
+Règles :
+- En français, une seule question (ou une question + une courte mise en situation d'une phrase), 300 caractères maximum.
+- Ouverte : elle doit pousser les membres à argumenter et partager leur expérience, pas à répondre par oui/non.
+- Accessible à un débutant tout en restant intéressante pour un confirmé.
+- Aucun conseil d'investissement, aucune prévision de cours, aucune promesse de gains.
+- Pas de formule d'introduction, pas de guillemets, pas d'émoji : uniquement le texte de la question."""
+
+
+def write_question(now, history):
+    import anthropic
+
+    theme = QUESTION_THEMES[now.weekday()]
+    recent = "\n".join(f"- {q}" for q in history[-QUESTION_HISTORY_MAX:]) or "(aucune)"
+    user = (f"Thème du jour : {theme}.\n\nQuestions déjà posées récemment (n'en répète aucune, "
+            f"ni l'idée, ni la formulation) :\n{recent}\n\nÉcris la question du jour.")
+    resp = anthropic.Anthropic().messages.create(
+        model=MODEL, max_tokens=400, system=QUESTION_SYSTEM,
+        messages=[{"role": "user", "content": user}])
+    text = "".join(b.text for b in resp.content if b.type == "text").strip().strip('"«» ')
+    if not text:
+        raise RuntimeError("Question vide")
+    return text[:600]
+
+
 def mock_write(mode, data, now):
     return ("• **[MOCK]** Texte de test généré hors ligne pour vérifier la mise en forme.\n"
             "• Deuxième puce de test : **à 14h30**, publication fictive."), ["https://example.com/article"]
@@ -288,6 +334,12 @@ def build_post(mode, data, text, sources, now):
         parts.append("")
         parts.append("**Ce qui a fait bouger les marchés**" if mode == "recap"
                      else "**Les temps forts de la semaine**")
+    elif mode == "question":
+        title += f" — {fr_date(now.date())}"
+        parts.append(text)
+        parts.append("\n💬 *Réponds en commentaire, argumente et partage ton expérience. "
+                     "Tout le monde peut réagir aux réponses des autres.*")
+        return title, "\n".join(parts)[:4000]
     elif mode == "agenda":
         title += f" — {fr_date(now.date())}"
     else:
@@ -295,6 +347,12 @@ def build_post(mode, data, text, sources, now):
         title += f" — semaine du {fr_date(next_monday)}"
     parts.append(text)
     return title, "\n".join(parts)[:4000]
+
+
+def webhook_for(mode):
+    if mode == "question":
+        return os.environ["DISCORD_WEBHOOK_QUESTION"]
+    return os.environ["DISCORD_WEBHOOK_URL"]
 
 
 def post_discord(webhook, title, description):
@@ -339,26 +397,34 @@ def main():
         print(f"Heure de Paris = {now.hour}h, attendu {args.only_paris_hour}h : rien à faire.")
         return 0
 
-    data = mock_market_data() if args.mock else fetch_market_data()
-
-    try:
-        text, sources = (mock_write if args.mock else write_with_claude)(args.mode, data, now)
-    except Exception as e:
-        print(f"Rédaction impossible : {e}", file=sys.stderr)
-        if args.mode in ("recap", "weekly_review"):
-            text, sources = "*(Commentaire indisponible aujourd'hui.)*", []  # on publie au moins les chiffres
-        else:
+    if args.mode == "question":
+        data, sources = {}, []
+        try:
+            text = ("Quelle est, selon toi, l'erreur la plus coûteuse d'un trader débutant, et "
+                    "comment l'éviter ? [MOCK]") if args.mock else write_question(
+                        now, load_state().get("question_history", []))
+        except Exception as e:
+            print(f"Question impossible : {e}", file=sys.stderr)
             return 1
+    else:
+        data = mock_market_data() if args.mock else fetch_market_data()
+        try:
+            text, sources = (mock_write if args.mock else write_with_claude)(args.mode, data, now)
+        except Exception as e:
+            print(f"Rédaction impossible : {e}", file=sys.stderr)
+            if args.mode in ("recap", "weekly_review"):
+                text, sources = "*(Commentaire indisponible aujourd'hui.)*", []  # on publie au moins les chiffres
+            else:
+                return 1
 
     title, description = build_post(args.mode, data, text, sources, now)
     if args.dry_run:
         print(f"# {title}\n\n{description}\n\n— {DISCLAIMER}")
         return 0
-    webhook = os.environ["DISCORD_WEBHOOK_URL"]
-    post_discord(webhook, title, description)
+    post_discord(webhook_for(args.mode), title, description)
     print("Publié :", title)
     if args.mark:
-        mark_posted(args.mode, now)
+        mark_posted(args.mode, now, question=text if args.mode == "question" else None)
     return 0
 
 

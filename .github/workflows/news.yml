@@ -8,13 +8,13 @@ on:
   schedule:
     - cron: "*/20 6-13 * * 1-5"   # lun-ven (UTC) : récap + agenda
     - cron: "*/20 7-18 * * 6"     # samedi : bilan de la semaine
-    - cron: "*/20 16-22 * * 0"    # dimanche : semaine à venir
+    - cron: "*/20 10-22 * * 0"    # dimanche : question + semaine à venir
   workflow_dispatch:
     inputs:
       mode:
         description: "Type de post (test manuel)"
         type: choice
-        options: [recap, agenda, weekly_review, week_ahead]
+        options: [recap, agenda, weekly_review, week_ahead, question]
         default: recap
       dry_run:
         description: "Test sans publier sur Discord"
@@ -66,6 +66,7 @@ jobs:
         if: steps.due.outputs.modes != ''
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_QUESTION: ${{ secrets.DISCORD_WEBHOOK_QUESTION }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EVENT: ${{ github.event_name }}
           MODES: ${{ steps.due.outputs.modes }}
