@@ -14,7 +14,7 @@ on:
       mode:
         description: "Type de post (test manuel)"
         type: choice
-        options: [recap, agenda, weekly_review, week_ahead, question, mot]
+        options: [recap, agenda, weekly_review, week_ahead, question, mot, prix]
         default: recap
       dry_run:
         description: "Test sans publier sur Discord"
@@ -68,6 +68,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_WEBHOOK_QUESTION: ${{ secrets.DISCORD_WEBHOOK_QUESTION }}
           DISCORD_WEBHOOK_MOT: ${{ secrets.DISCORD_WEBHOOK_MOT }}
+          DISCORD_WEBHOOK_PRIX: ${{ secrets.DISCORD_WEBHOOK_PRIX }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EVENT: ${{ github.event_name }}
           MODES: ${{ steps.due.outputs.modes }}

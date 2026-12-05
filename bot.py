@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -55,6 +56,7 @@ WINDOWS = {
 WEBHOOK_ENVS = {
     "question": "DISCORD_WEBHOOK_QUESTION",
     "mot": "DISCORD_WEBHOOK_MOT",
+    "prix": "DISCORD_WEBHOOK_PRIX",
 }
 
 AVATAR_URL = os.environ.get(
@@ -147,6 +149,77 @@ def fetch_market_data():
     return out
 
 
+def fetch_live_prices():
+    """Prix actuel, variation sur 1 h et sur la journée, pour chaque marché.
+
+    - 1 h : dernier cours 5 min vs cours d'il y a 60 min (None si marché fermé / pas de donnée).
+    - jour : dernier cours vs clôture précédente (pour un marché fermé : clôture de la dernière séance).
+    """
+    import yfinance as yf
+
+    now_utc = datetime.now(timezone.utc)
+    out = {}
+    for name, sym in MARKETS.items():
+        t = yf.Ticker(sym)
+        intr = daily = None
+        for attempt in range(4):
+            try:
+                intr = t.history(period="2d", interval="5m", auto_adjust=False)["Close"].dropna()
+                daily = t.history(period="7d", interval="1d", auto_adjust=False)["Close"].dropna()
+                if len(intr) and len(daily) >= 2:
+                    break
+            except Exception as e:
+                print(f"{sym} tentative {attempt + 1} : {e}", file=sys.stderr)
+            time.sleep(5 * (attempt + 1))
+        if intr is None or not len(intr) or daily is None or len(daily) < 2:
+            raise RuntimeError(f"Pas de données en direct pour {name} ({sym})")
+
+        last_ts = intr.index[-1]
+        price = float(intr.iloc[-1])
+        closed = (now_utc - last_ts.to_pydatetime()) > timedelta(minutes=45)
+
+        hour_pct = None
+        if not closed:
+            ref_ts = last_ts - timedelta(minutes=60)
+            ref = intr[intr.index <= ref_ts]
+            if len(ref) and (ref_ts - ref.index[-1]) < timedelta(minutes=20):
+                hour_pct = (price / float(ref.iloc[-1]) - 1) * 100
+
+        # clôture de référence pour la journée
+        if daily.index[-1].date() == last_ts.date():
+            prev_close = float(daily.iloc[-2])
+        else:
+            prev_close = float(daily.iloc[-1])
+        out[name] = {"price": price, "hour_pct": hour_pct,
+                     "day_pct": (price / prev_close - 1) * 100, "closed": closed}
+    return out
+
+
+def mock_live_prices():
+    return {
+        "Nasdaq": {"price": 23200.5, "hour_pct": 0.12, "day_pct": 0.42, "closed": False},
+        "S&P 500": {"price": 6812.3, "hour_pct": -0.05, "day_pct": 0.31, "closed": False},
+        "Or": {"price": 4215.0, "hour_pct": 0.2, "day_pct": -0.55, "closed": False},
+        "Bitcoin": {"price": 91200.0, "hour_pct": None, "day_pct": -1.9, "closed": True},
+    }
+
+
+def live_text(data):
+    lines = []
+    for name, d in data.items():
+        dec = 0 if d["price"] > 10000 else 2
+        day = f"{d['day_pct']:+.2f} %".replace(".", ",")
+        if d["closed"]:
+            lines.append(f"🔒 **{name}** : {fr_num(d['price'], dec)}\n"
+                         f"　marché fermé · dernière séance **{day}**")
+        else:
+            dot = "🟢" if d["day_pct"] >= 0 else "🔴"
+            hr = "—" if d["hour_pct"] is None else f"{d['hour_pct']:+.2f} %".replace(".", ",")
+            lines.append(f"{dot} **{name}** : {fr_num(d['price'], dec)}\n"
+                         f"　1 h : **{hr}** · jour : **{day}**")
+    return "\n".join(lines)
+
+
 def mock_market_data():
     last_date = (datetime.now(PARIS).date() - timedelta(days=1)).isoformat()
     fake = {"Nasdaq": (23200.5, 0.42, 1.8), "S&P 500": (6812.3, 0.31, 1.1),
@@ -220,6 +293,7 @@ TITLES = {
     "week_ahead": "🔭 La semaine à venir",
     "question": "❓ Question du jour",
     "mot": "📚 Mot du jour",
+    "prix": "💹 Prix en direct",
 }
 
 # Thème de la question selon le jour de la semaine (0 = lundi)
@@ -425,6 +499,38 @@ def post_discord(webhook, title, description):
         r.read()
 
 
+def _discord_request(url, payload, method):
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(), method=method,
+        headers={"Content-Type": "application/json", "User-Agent": "nevo-news-bot/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        body = r.read()
+    return json.loads(body) if body else {}
+
+
+def upsert_live_message(webhook, title, description, now):
+    """Modifie le message de prix existant (id gardé dans state.json) ; le recrée s'il a été supprimé."""
+    embed = {"title": title, "description": description, "color": MINT,
+             "footer": {"text": f"Mis à jour à {now.strftime('%H:%M')} (Paris) • Données Yahoo Finance, "
+                                "décalage possible • Pas un conseil financier"}}
+    state = load_state()
+    msg_id = state.get("prix_message_id")
+    if msg_id:
+        try:
+            _discord_request(f"{webhook}/messages/{msg_id}", {"embeds": [embed]}, "PATCH")
+            return msg_id
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            print("Message de prix introuvable (supprimé ?) : on le recrée.", file=sys.stderr)
+    res = _discord_request(f"{webhook}?wait=true", {"avatar_url": AVATAR_URL, "embeds": [embed]}, "POST")
+    new_id = res["id"]
+    state["prix_message_id"] = new_id
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+    return new_id
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -447,11 +553,27 @@ def main():
         return 0
     if not args.mode:
         ap.error("--mode est requis (sauf avec --due)")
-    if args.skip_if_posted and load_state().get(args.mode) == now.date().isoformat():
+    if args.skip_if_posted and args.mode != "prix" and load_state().get(args.mode) == now.date().isoformat():
         print(f"{args.mode} déjà publié aujourd'hui : rien à faire.")
         return 0
     if args.only_paris_hour is not None and now.hour != args.only_paris_hour:
         print(f"Heure de Paris = {now.hour}h, attendu {args.only_paris_hour}h : rien à faire.")
+        return 0
+
+    if args.mode == "prix":
+        try:
+            data = mock_live_prices() if args.mock else fetch_live_prices()
+        except Exception as e:
+            # on ne fait pas échouer le lancement (sinon un e-mail d'erreur chaque heure) :
+            # le message reste à sa dernière valeur et son horodatage montre qu'il n'a pas bougé
+            print(f"Prix indisponibles ce coup-ci : {e}", file=sys.stderr)
+            return 0
+        description = live_text(data)
+        if args.dry_run:
+            print(f"# {TITLES['prix']}\n\n{description}\n\n— Mis à jour à {now.strftime('%H:%M')} (Paris)")
+            return 0
+        upsert_live_message(webhook_for("prix"), TITLES["prix"], description, now)
+        print("Prix mis à jour :", now.strftime("%H:%M"))
         return 0
 
     if args.mode == "question":

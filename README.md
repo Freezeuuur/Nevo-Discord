@@ -8,6 +8,7 @@ Publie automatiquement dans `#news-marchés` (Discord) :
 | Lun-ven 8h30 | Agenda du jour : annonces importantes |
 | Samedi 9h00 | Bilan de la semaine |
 | Dimanche 19h00 | La semaine à venir |
+| Toutes les heures | Prix en direct (`#prix-en-direct`, webhook séparé `DISCORD_WEBHOOK_PRIX`) : un seul message mis à jour |
 | Tous les jours 18h00 | Mot du jour (`#le-mot-du-jour`, webhook séparé `DISCORD_WEBHOOK_MOT`) |
 | Tous les jours 12h00 | Question du jour (`#question-du-jour`, webhook séparé `DISCORD_WEBHOOK_QUESTION`) |
 
@@ -66,3 +67,9 @@ sam macro, dim culture/débutants. Les 40 dernières questions sont gardées dan
 6e tâche cron-job.org : tous les jours à 18:00, corps `{"ref":"main","inputs":{"mode":"mot","dry_run":"false"}}`.
 Un terme de vocabulaire expliqué (définition, exemple chiffré, à retenir), même thème par jour que la question.
 Les 40 derniers termes sont gardés dans `state.json` (`mot_history`).
+
+### Prix en direct
+7e tâche cron-job.org : **toutes les heures** (minute 0, tous les jours), corps `{"ref":"main","inputs":{"mode":"prix","dry_run":"false"}}`.
+Un seul message, modifié à chaque lancement : Nasdaq, S&P 500, or, Bitcoin avec prix, variation sur 1 h et sur la journée.
+Indices fermés (week-end, nuit) : « marché fermé » + variation de la dernière séance. L'id du message est dans `state.json` (`prix_message_id`) ;
+si le message est supprimé, il est recréé au prochain lancement. En cas d'échec de Yahoo, le message reste tel quel (l'heure affichée en bas le montre).
