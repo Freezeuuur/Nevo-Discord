@@ -292,6 +292,8 @@ QUESTION_SYSTEM = """Tu animes NEVO, une communauté francophone de trading sur 
 Tu écris UNE question du jour pour lancer la discussion.
 Règles :
 - En français, une seule question (ou une question + une courte mise en situation d'une phrase), 300 caractères maximum.
+- Tutoie toujours les membres (« tu », « ton », « ta »), jamais de vouvoiement ni de « vous ».
+- Reste simple et courte : une seule question, pas de seconde question enchaînée.
 - Ouverte : elle doit pousser les membres à argumenter et partager leur expérience, pas à répondre par oui/non.
 - Accessible à un débutant tout en restant intéressante pour un confirmé.
 - Aucun conseil d'investissement, aucune prévision de cours, aucune promesse de gains.
