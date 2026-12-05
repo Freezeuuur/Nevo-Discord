@@ -339,7 +339,7 @@ def build_post(mode, data, text, sources, now):
     elif mode == "question":
         title += f" — {fr_date(now.date())}"
         parts.append(text)
-        parts.append("\n💬 *Réponds en commentaire, argumente et partage ton expérience. "
+        parts.append("\n💬 *Réponds ici dans le salon, argumente et partage ton expérience. "
                      "Tout le monde peut réagir aux réponses des autres.*")
         return title, "\n".join(parts)[:4000]
     elif mode == "agenda":
