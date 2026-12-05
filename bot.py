@@ -50,6 +50,10 @@ WINDOWS = {
     "question":      ({0, 1, 2, 3, 4, 5, 6}, (12, 15), (22, 0)),  # cron externe : 12h00
 }
 
+AVATAR_URL = os.environ.get(
+    "NEVO_AVATAR_URL",
+    "https://raw.githubusercontent.com/Freezeuuur/Nevo-Discord/main/assets/nevo.png")
+
 DISCLAIMER = "NEVO • Information uniquement, pas un conseil financier."
 
 
@@ -358,7 +362,7 @@ def webhook_for(mode):
 
 
 def post_discord(webhook, title, description):
-    payload = {"embeds": [{
+    payload = {"avatar_url": AVATAR_URL, "embeds": [{
         "title": title, "description": description, "color": MINT,
         "footer": {"text": DISCLAIMER},
         "timestamp": datetime.now(timezone.utc).isoformat(),
