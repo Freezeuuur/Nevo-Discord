@@ -40,10 +40,13 @@ STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.jso
 # Créneaux de publication (heure de Paris) : (jours de semaine 0=lundi, début, fin).
 # Un post est "dû" dès le début du créneau et jusqu'à la fin, une seule fois par jour.
 WINDOWS = {
-    "recap":         ({0, 1, 2, 3, 4}, (7, 0), (18, 0)),
-    "agenda":        ({0, 1, 2, 3, 4}, (7, 0), (14, 0)),
-    "weekly_review": ({5}, (7, 0), (23, 59)),
-    "week_ahead":    ({6}, (12, 0), (23, 59)),
+    # Le cron externe (cron-job.org) publie à 8h00 / 8h30 / sam 9h00 / dim 19h00.
+    # Ces créneaux ne servent que de filet de secours : ils s'ouvrent 15 min APRÈS, pour ne
+    # jamais passer avant le cron externe (le post déjà publié est ensuite ignoré).
+    "recap":         ({0, 1, 2, 3, 4}, (8, 15), (18, 0)),
+    "agenda":        ({0, 1, 2, 3, 4}, (8, 45), (14, 0)),
+    "weekly_review": ({5}, (9, 15), (23, 59)),
+    "week_ahead":    ({6}, (19, 15), (23, 59)),
 }
 
 DISCLAIMER = "NEVO • Information uniquement, pas un conseil financier."
