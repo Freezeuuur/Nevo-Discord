@@ -8,6 +8,7 @@ Publie automatiquement dans `#news-marchés` (Discord) :
 | Lun-ven 8h30 | Agenda du jour : annonces importantes |
 | Samedi 9h00 | Bilan de la semaine |
 | Dimanche 19h00 | La semaine à venir |
+| Tous les jours 18h00 | Mot du jour (`#le-mot-du-jour`, webhook séparé `DISCORD_WEBHOOK_MOT`) |
 | Tous les jours 12h00 | Question du jour (`#question-du-jour`, webhook séparé `DISCORD_WEBHOOK_QUESTION`) |
 
 Les chiffres viennent de Yahoo Finance (via `yfinance`). Le texte est rédigé par Claude à partir de recherches web ;
@@ -60,3 +61,8 @@ Chaque tâche : `POST https://api.github.com/repos/Freezeuuur/Nevo-Discord/actio
 5e tâche cron-job.org : tous les jours à 12:00, corps `{"ref":"main","inputs":{"mode":"question","dry_run":"false"}}`.
 Thème par jour : lun trading, mar crypto, mer analyse d'entreprise, jeu investissement long terme, ven psychologie/risque,
 sam macro, dim culture/débutants. Les 40 dernières questions sont gardées dans `state.json` pour ne pas se répéter.
+
+### Mot du jour
+6e tâche cron-job.org : tous les jours à 18:00, corps `{"ref":"main","inputs":{"mode":"mot","dry_run":"false"}}`.
+Un terme de vocabulaire expliqué (définition, exemple chiffré, à retenir), même thème par jour que la question.
+Les 40 derniers termes sont gardés dans `state.json` (`mot_history`).

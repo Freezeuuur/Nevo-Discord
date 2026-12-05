@@ -48,6 +48,13 @@ WINDOWS = {
     "weekly_review": ({5}, (9, 15), (23, 59)),
     "week_ahead":    ({6}, (19, 15), (23, 59)),
     "question":      ({0, 1, 2, 3, 4, 5, 6}, (12, 15), (22, 0)),  # cron externe : 12h00
+    "mot":           ({0, 1, 2, 3, 4, 5, 6}, (18, 15), (23, 0)),   # cron externe : 18h00
+}
+
+# Webhook dédié (nom du secret) pour les posts qui ne vont pas dans #news-marchés
+WEBHOOK_ENVS = {
+    "question": "DISCORD_WEBHOOK_QUESTION",
+    "mot": "DISCORD_WEBHOOK_MOT",
 }
 
 AVATAR_URL = os.environ.get(
@@ -76,12 +83,14 @@ def load_state():
 
 
 def mark_posted(mode, now, question=None):
+    """question = texte (question) ou terme (mot) à mémoriser pour éviter les répétitions."""
     state = load_state()
     state[mode] = now.date().isoformat()
     if question:
-        hist = state.get("question_history", [])
+        key = f"{mode}_history"
+        hist = state.get(key, [])
         hist.append(question)
-        state["question_history"] = hist[-QUESTION_HISTORY_MAX:]
+        state[key] = hist[-QUESTION_HISTORY_MAX:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, sort_keys=True)
 
@@ -91,7 +100,7 @@ def due_modes(now, state):
     out = []
     t = (now.hour, now.minute)
     for mode, (days, start, end) in WINDOWS.items():
-        if mode == "question" and not os.environ.get("DISCORD_WEBHOOK_QUESTION"):
+        if mode in WEBHOOK_ENVS and not os.environ.get(WEBHOOK_ENVS[mode]):
             continue  # pas de webhook configuré : on ne tente pas (évite des échecs en boucle)
         if now.weekday() in days and start <= t < end and state.get(mode) != now.date().isoformat():
             out.append(mode)
@@ -210,6 +219,7 @@ TITLES = {
     "weekly_review": "📈 Bilan de la semaine",
     "week_ahead": "🔭 La semaine à venir",
     "question": "❓ Question du jour",
+    "mot": "📚 Mot du jour",
 }
 
 # Thème de la question selon le jour de la semaine (0 = lundi)
@@ -320,6 +330,45 @@ def write_question(now, history):
     return text[:600]
 
 
+MOT_SYSTEM = """Tu animes NEVO, une communauté francophone de trading sur Discord.
+Tu écris le « Mot du jour » : un terme de vocabulaire du trading / de l'investissement expliqué simplement.
+Format EXACT (Markdown Discord), rien avant, rien après :
+**<Terme>** <équivalent anglais éventuel entre parenthèses>
+<définition en 1 à 2 phrases, claire pour un débutant>
+
+**Exemple :** <une phrase concrète avec des chiffres simples>
+
+**À retenir :** <une phrase pratique, un piège à éviter ou une bonne habitude>
+Règles :
+- En français, tutoiement (« tu », « ton »), jamais de vouvoiement.
+- 600 caractères maximum au total.
+- Exact et prudent : si un terme a plusieurs sens, donne le plus courant.
+- Aucun conseil d'investissement, aucune prévision de cours."""
+
+
+def write_mot(now, history):
+    import anthropic
+
+    theme = QUESTION_THEMES[now.weekday()]
+    recent = ", ".join(history[-QUESTION_HISTORY_MAX:]) or "(aucun)"
+    user = (f"Domaine du jour : {theme}.\n\nTermes déjà expliqués (n'en répète aucun) : {recent}\n\n"
+            "Choisis UN terme utile dans ce domaine et écris le Mot du jour.")
+    resp = anthropic.Anthropic().messages.create(
+        model=MODEL, max_tokens=500, system=MOT_SYSTEM,
+        messages=[{"role": "user", "content": user}])
+    text = "".join(b.text for b in resp.content if b.type == "text").strip()
+    if not text:
+        raise RuntimeError("Mot vide")
+    return text[:1200]
+
+
+def extract_term(text):
+    """Premier passage en gras = le terme (pour l'historique)."""
+    import re
+    m = re.search(r"\*\*(.+?)\*\*", text)
+    return (m.group(1).strip() if m else text.split("\n")[0][:60])
+
+
 def mock_write(mode, data, now):
     return ("• **[MOCK]** Texte de test généré hors ligne pour vérifier la mise en forme.\n"
             "• Deuxième puce de test : **à 14h30**, publication fictive."), ["https://example.com/article"]
@@ -346,6 +395,10 @@ def build_post(mode, data, text, sources, now):
         parts.append("\n💬 *Réponds ici dans le salon, argumente et partage ton expérience. "
                      "Tout le monde peut réagir aux réponses des autres.*")
         return title, "\n".join(parts)[:4000]
+    elif mode == "mot":
+        title += f" — {fr_date(now.date())}"
+        parts.append(text)
+        return title, "\n".join(parts)[:4000]
     elif mode == "agenda":
         title += f" — {fr_date(now.date())}"
     else:
@@ -356,9 +409,7 @@ def build_post(mode, data, text, sources, now):
 
 
 def webhook_for(mode):
-    if mode == "question":
-        return os.environ["DISCORD_WEBHOOK_QUESTION"]
-    return os.environ["DISCORD_WEBHOOK_URL"]
+    return os.environ[WEBHOOK_ENVS.get(mode, "DISCORD_WEBHOOK_URL")]
 
 
 def post_discord(webhook, title, description):
@@ -412,6 +463,16 @@ def main():
         except Exception as e:
             print(f"Question impossible : {e}", file=sys.stderr)
             return 1
+    elif args.mode == "mot":
+        data, sources = {}, []
+        try:
+            text = ("**Slippage** (slippage)\nÉcart entre le prix attendu et le prix réellement obtenu. [MOCK]\n\n"
+                    "**Exemple :** tu veux acheter à 100, tu es exécuté à 100,20.\n\n"
+                    "**À retenir :** il augmente quand le marché va vite.") if args.mock else write_mot(
+                        now, load_state().get("mot_history", []))
+        except Exception as e:
+            print(f"Mot impossible : {e}", file=sys.stderr)
+            return 1
     else:
         data = mock_market_data() if args.mock else fetch_market_data()
         try:
@@ -430,7 +491,8 @@ def main():
     post_discord(webhook_for(args.mode), title, description)
     print("Publié :", title)
     if args.mark:
-        mark_posted(args.mode, now, question=text if args.mode == "question" else None)
+        memo = {"question": text, "mot": extract_term(text) if args.mode == "mot" else None}.get(args.mode)
+        mark_posted(args.mode, now, question=memo)
     return 0
 
 
