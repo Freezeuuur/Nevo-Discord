@@ -61,6 +61,7 @@ WINDOWS = {
     "week_ahead":    ({6}, (19, 15), (23, 59)),
     "question":      ({0, 1, 2, 3, 4, 5, 6}, (12, 15), (22, 0)),  # cron externe : 12h00
     "mot":           ({0, 1, 2, 3, 4, 5, 6}, (18, 15), (23, 0)),   # cron externe : 18h00
+    "fiche":         ({2}, (17, 15), (23, 0)),                     # cron externe : mercredi 17h00
 }
 
 # Webhook dédié (nom du secret) pour les posts qui ne vont pas dans #news-marchés
@@ -68,6 +69,7 @@ WEBHOOK_ENVS = {
     "question": "DISCORD_WEBHOOK_QUESTION",
     "mot": "DISCORD_WEBHOOK_MOT",
     "prix": "DISCORD_WEBHOOK_PRIX",
+    "fiche": "DISCORD_WEBHOOK_FICHE",
 }
 
 AVATAR_URL = os.environ.get(
@@ -314,6 +316,7 @@ TITLES = {
     "question": "❓ Question du jour",
     "mot": "📚 Mot du jour",
     "prix": "💹 Prix en direct",
+    "fiche": "🏢 Fiche entreprise",
 }
 
 # Thème de la question selon le jour de la semaine (0 = lundi)
@@ -463,6 +466,203 @@ def extract_term(text):
     return (m.group(1).strip() if m else text.split("\n")[0][:60])
 
 
+# ---------------------------------------------------------------- fiche entreprise
+# Grandes valeurs connues (symbole Yahoo, nom). Le bot en choisit une par semaine sans répéter
+# les 40 dernières (l'historique est gardé dans state.json).
+FICHE_POOL = [
+    ("AAPL", "Apple"), ("MSFT", "Microsoft"), ("NVDA", "Nvidia"), ("AMZN", "Amazon"),
+    ("GOOGL", "Alphabet (Google)"), ("META", "Meta Platforms"), ("TSLA", "Tesla"),
+    ("NFLX", "Netflix"), ("AMD", "AMD"), ("INTC", "Intel"), ("AVGO", "Broadcom"),
+    ("ORCL", "Oracle"), ("CRM", "Salesforce"), ("ADBE", "Adobe"), ("QCOM", "Qualcomm"),
+    ("TSM", "TSMC"), ("ASML", "ASML"), ("PLTR", "Palantir"), ("UBER", "Uber"),
+    ("ABNB", "Airbnb"), ("PYPL", "PayPal"), ("SHOP", "Shopify"), ("COIN", "Coinbase"),
+    ("JPM", "JPMorgan Chase"), ("V", "Visa"), ("MA", "Mastercard"), ("BAC", "Bank of America"),
+    ("GS", "Goldman Sachs"), ("BRK-B", "Berkshire Hathaway"),
+    ("KO", "Coca-Cola"), ("PEP", "PepsiCo"), ("MCD", "McDonald's"), ("NKE", "Nike"),
+    ("DIS", "Disney"), ("WMT", "Walmart"), ("COST", "Costco"), ("HD", "Home Depot"),
+    ("PG", "Procter & Gamble"), ("JNJ", "Johnson & Johnson"), ("PFE", "Pfizer"),
+    ("LLY", "Eli Lilly"), ("UNH", "UnitedHealth"), ("XOM", "ExxonMobil"), ("CVX", "Chevron"),
+    ("BA", "Boeing"), ("CAT", "Caterpillar"), ("GE", "GE Aerospace"), ("LMT", "Lockheed Martin"),
+    ("MC.PA", "LVMH"), ("OR.PA", "L'Oréal"), ("RMS.PA", "Hermès"), ("AIR.PA", "Airbus"),
+    ("TTE.PA", "TotalEnergies"), ("SAN.PA", "Sanofi"), ("BNP.PA", "BNP Paribas"),
+    ("SU.PA", "Schneider Electric"), ("SAF.PA", "Safran"), ("DG.PA", "Vinci"), ("CS.PA", "AXA"),
+]
+
+
+def pick_companies(history):
+    """Candidats dans un ordre aléatoire, ceux de l'historique en dernier."""
+    import random
+    pool = FICHE_POOL[:]
+    random.shuffle(pool)
+    recent = set(history[-QUESTION_HISTORY_MAX:])
+    return [c for c in pool if c[0] not in recent] + [c for c in pool if c[0] in recent]
+
+
+def fetch_fiche_data(symbol, name):
+    """Chiffres clés d'une entreprise (Yahoo Finance). Lève une erreur si le cours manque."""
+    import yfinance as yf
+
+    t = yf.Ticker(symbol)
+    info, hist = {}, None
+    for attempt in range(3):
+        try:
+            hist = t.history(period="1y", interval="1d", auto_adjust=False)["Close"].dropna()
+            info = t.info or {}
+            if len(hist) > 20 and info:
+                break
+        except Exception as e:
+            print(f"{symbol} tentative {attempt + 1} : {e}", file=sys.stderr)
+        time.sleep(4 * (attempt + 1))
+    if hist is None or len(hist) < 20 or not info:
+        raise RuntimeError(f"Pas de données pour {symbol}")
+
+    price = float(hist.iloc[-1])
+    year_start = hist[hist.index.year == hist.index[-1].year]
+    prev_year = hist[hist.index.year < hist.index[-1].year]
+    ytd_ref = float(prev_year.iloc[-1]) if len(prev_year) else float(year_start.iloc[0])
+    hi = float(hist.max())
+    div_rate = info.get("dividendRate")
+    return {
+        "symbol": symbol, "name": name, "long_name": info.get("longName") or name,
+        "sector": info.get("sector"), "industry": info.get("industry"),
+        "currency": info.get("currency") or "USD", "price": price,
+        "market_cap": info.get("marketCap"),
+        "perf_1y": (price / float(hist.iloc[0]) - 1) * 100,
+        "perf_ytd": (price / ytd_ref - 1) * 100,
+        "from_high": (price / hi - 1) * 100,
+        "pe": info.get("trailingPE"), "fwd_pe": info.get("forwardPE"),
+        "ps": info.get("priceToSalesTrailing12Months"),
+        "op_margin": info.get("operatingMargins"), "net_margin": info.get("profitMargins"),
+        "rev_growth": info.get("revenueGrowth"),
+        # Yahoo donne la dette / capitaux propres en % (150 = 1,5x)
+        "debt_eq": (info["debtToEquity"] / 100) if info.get("debtToEquity") is not None else None,
+        "div_yield": (div_rate / price * 100) if div_rate else None,
+    }
+
+
+def mock_fiche_data():
+    return {"symbol": "MOCK", "name": "Entreprise Test", "long_name": "Entreprise Test SA",
+            "sector": "Technologie", "industry": "Logiciels", "currency": "USD", "price": 189.5,
+            "market_cap": 2.9e12, "perf_1y": 12.3, "perf_ytd": 8.1, "from_high": -5.2,
+            "pe": 29.1, "fwd_pe": 26.4, "ps": 7.6, "op_margin": 0.30, "net_margin": 0.25,
+            "rev_growth": 0.06, "debt_eq": 1.5, "div_yield": 0.5}
+
+
+def _pct(x, signed=True):
+    if x is None:
+        return "n/d"
+    return (f"{x:+.1f} %" if signed else f"{x:.1f} %").replace(".", ",")
+
+
+def _ratio(x, suffix=""):
+    return "n/d" if x is None else f"{x:.1f}{suffix}".replace(".", ",")
+
+
+def _big(x, cur):
+    if not x:
+        return "n/d"
+    for div, unit in ((1e12, "T"), (1e9, "Md"), (1e6, "M")):
+        if x >= div:
+            return f"{x / div:.1f} {unit} {cur}".replace(".", ",")
+    return f"{x:,.0f} {cur}".replace(",", " ")
+
+
+def fiche_figures(d):
+    """Bloc de chiffres clés : calculé à partir des données, jamais écrit par le modèle."""
+    cur = d["currency"]
+    frac = lambda v: None if v is None else v * 100
+    lines = [
+        f"💰 **Cours** : {fr_num(d['price'])} {cur} · **Capitalisation** : {_big(d['market_cap'], cur)}",
+        f"📈 **Performance** : 1 an {_pct(d['perf_1y'])} · depuis le 1er janvier {_pct(d['perf_ytd'])}"
+        f" · vs plus haut sur 1 an {_pct(d['from_high'])}",
+        f"🧮 **Valorisation** : PER {_ratio(d['pe'])} · PER prévisionnel {_ratio(d['fwd_pe'])}"
+        f" · cours / chiffre d'affaires {_ratio(d['ps'])}",
+        f"📊 **Rentabilité** : marge opérationnelle {_pct(frac(d['op_margin']), False)}"
+        f" · marge nette {_pct(frac(d['net_margin']), False)}"
+        f" · croissance du CA {_pct(frac(d['rev_growth']))}",
+        f"🏦 **Dette / capitaux propres** : {_ratio(d['debt_eq'], 'x')}"
+        f" · **Dividende** : {_pct(d['div_yield'], False) if d['div_yield'] else 'aucun'}",
+    ]
+    return "\n".join(lines)
+
+
+FICHE_SYSTEM = """Tu animes NEVO, une communauté francophone de trading sur Discord.
+Tu rédiges la partie qualitative d'une « Fiche entreprise » pour des débutants et intermédiaires.
+Tu reçois les chiffres de l'entreprise (ne les recopie pas : ils sont déjà affichés au-dessus de ton texte).
+Fais 2 ou 3 recherches web pour connaître l'actualité récente (derniers résultats, produits, risques).
+Format EXACT (Markdown Discord), rien avant, rien après :
+**🏢 Activité**
+<2 phrases : ce que fait l'entreprise et comment elle gagne de l'argent>
+
+**💪 Points forts**
+• <point 1>
+• <point 2>
+
+**⚠️ Points de vigilance**
+• <point 1>
+• <point 2>
+
+**👀 À suivre**
+• <prochain événement ou publication connu, ou facteur à surveiller>
+
+Règles :
+- En français, tutoiement si tu t'adresses au lecteur, ton clair et pédagogique.
+- 1 400 caractères maximum au total.
+- N'invente aucun chiffre : cite uniquement ceux fournis ou trouvés dans tes recherches, avec leur date.
+- Aucun conseil d'investissement : pas d'« acheter » / « vendre » / « sous-évalué » / « bonne affaire »,
+  pas d'objectif de cours, pas de prévision de cours. Décris, ne recommande pas.
+- Pas de source ni d'URL dans le texte."""
+
+
+def write_fiche(d, now):
+    import anthropic
+
+    ctx = {k: v for k, v in d.items() if v is not None}
+    user = (f"Date : {fr_date(now.date())}.\n\nCHIFFRES (déjà affichés) :\n"
+            f"{json.dumps(ctx, ensure_ascii=False, indent=2)}\n\n"
+            f"Écris la fiche qualitative de {d['long_name']} ({d['symbol']}).")
+    client = anthropic.Anthropic()
+    tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3,
+              "user_location": {"type": "approximate", "country": "FR", "timezone": "Europe/Paris"}}]
+    for attempt in range(2):
+        msgs = [{"role": "user", "content": user}]
+        resp = None
+        for _ in range(4):  # gère pause_turn
+            resp = client.messages.create(model=MODEL, max_tokens=3000, system=FICHE_SYSTEM,
+                                          messages=msgs, tools=tools)
+            if resp.stop_reason != "pause_turn":
+                break
+            msgs.append({"role": "assistant", "content": resp.content})
+        runs, cur = [], []
+        for b in resp.content:
+            if b.type == "text":
+                cur.append(b.text)
+            elif cur:
+                runs.append("".join(cur).strip())
+                cur = []
+        if cur:
+            runs.append("".join(cur).strip())
+        runs = [r for r in runs if "Activité" in r] or [r for r in runs if r]
+        if runs:
+            return runs[-1][:2200]
+        print(f"Fiche vide (tentative {attempt + 1}) stop_reason={resp.stop_reason}", file=sys.stderr)
+    raise RuntimeError("Fiche vide")
+
+
+def mock_fiche_text():
+    return ("**🏢 Activité**\nTexte de test généré hors ligne. [MOCK]\n\n**💪 Points forts**\n• Point fort test\n"
+            "• Deuxième point test\n\n**⚠️ Points de vigilance**\n• Risque test\n\n**👀 À suivre**\n• Événement test")
+
+
+def build_fiche_post(d, text):
+    place = " · ".join(x for x in (d["sector"], d["industry"]) if x)
+    title = f"🏢 Fiche entreprise — {d['name']} ({d['symbol']})"
+    parts = [f"*{place}*" if place else "", "", fiche_figures(d), "",
+             "*PER = cours ÷ bénéfice par action : il se compare à celui du secteur, pas dans l'absolu.*",
+             "", text]
+    return title, "\n".join(parts).strip()[:4000]
+
+
 def mock_write(mode, data, now):
     return ("• **[MOCK]** Texte de test généré hors ligne pour vérifier la mise en forme.\n"
             "• Deuxième puce de test : **à 14h30**, publication fictive."), ["https://example.com/article"]
@@ -605,6 +805,35 @@ def main():
         except Exception as e:
             print(f"Question impossible : {e}", file=sys.stderr)
             return 1
+    elif args.mode == "fiche":
+        history = load_state().get("fiche_history", [])
+        if args.mock:
+            d, text = mock_fiche_data(), mock_fiche_text()
+        else:
+            d = None
+            for symbol, name in pick_companies(history)[:5]:
+                try:
+                    d = fetch_fiche_data(symbol, name)
+                    break
+                except Exception as e:
+                    print(f"{symbol} ignoré : {e}", file=sys.stderr)
+            if d is None:
+                print("Fiche impossible : aucune donnée disponible", file=sys.stderr)
+                return 1
+            try:
+                text = write_fiche(d, now)
+            except Exception as e:
+                print(f"Rédaction de la fiche impossible : {e}", file=sys.stderr)
+                return 1
+        title, description = build_fiche_post(d, text)
+        if args.dry_run:
+            print(f"# {title}\n\n{description}\n\n— {DISCLAIMER}")
+            return 0
+        post_discord(webhook_for("fiche"), title, description)
+        print("Publié :", title)
+        if args.mark:
+            mark_posted("fiche", now, question=d["symbol"])
+        return 0
     elif args.mode == "mot":
         data, sources = {}, []
         try:

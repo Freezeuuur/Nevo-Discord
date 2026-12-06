@@ -10,6 +10,7 @@ Publie automatiquement dans `#news-marchés` (Discord) :
 | Dimanche 19h00 | La semaine à venir |
 | Toutes les heures | Prix en direct (`#prix-en-direct`, webhook séparé `DISCORD_WEBHOOK_PRIX`) : un seul message mis à jour |
 | Tous les jours 18h00 | Mot du jour (`#le-mot-du-jour`, webhook séparé `DISCORD_WEBHOOK_MOT`) |
+| Mercredi 17h00 | Fiche entreprise (`#fiche-entreprise`, webhook séparé `DISCORD_WEBHOOK_FICHE`) |
 | Tous les jours 12h00 | Question du jour (`#question-du-jour`, webhook séparé `DISCORD_WEBHOOK_QUESTION`) |
 
 Les chiffres viennent de Yahoo Finance (via `yfinance`). Le texte est rédigé par Claude à partir de recherches web ;
@@ -73,3 +74,11 @@ Les 40 derniers termes sont gardés dans `state.json` (`mot_history`).
 Un seul message, modifié à chaque lancement : Nasdaq, S&P 500, or, Bitcoin avec prix, variation sur 1 h et sur la journée.
 Indices fermés (week-end, nuit) : « marché fermé » + variation de la dernière séance. L'id du message est dans `state.json` (`prix_message_id`) ;
 si le message est supprimé, il est recréé au prochain lancement. En cas d'échec de Yahoo, le message reste tel quel (l'heure affichée en bas le montre).
+
+## Fiche entreprise (mode `fiche`)
+
+Chaque mercredi, une grande valeur est choisie dans `FICHE_POOL` (bot.py), sans répéter les 40 dernières.
+Les chiffres (cours, capitalisation, perf, PER, marges, dette, dividende) viennent de Yahoo Finance et
+sont calculés par le code ; le texte (activité, forces, vigilance, à suivre) est rédigé par Claude avec
+3 recherches web max. Tâche cron-job.org : mercredi 17:00, corps
+`{"ref":"main","inputs":{"mode":"fiche","dry_run":"false"}}`.
