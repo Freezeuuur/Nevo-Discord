@@ -32,6 +32,17 @@ MARKETS = {
     "Bitcoin": "BTC-USD",
 }
 
+# Prix en direct : les 4 marchés du récap + quelques indicateurs de contexte.
+# Les indicateurs « extra » sont facultatifs : s'ils manquent chez Yahoo, on les saute.
+LIVE_EXTRA = {
+    "Ethereum": "ETH-USD",
+    "Dollar (DXY)": "DX-Y.NYB",
+    "EUR/USD": "EURUSD=X",
+    "Pétrole (WTI)": "CL=F",
+}
+LIVE_MARKETS = {**MARKETS, **LIVE_EXTRA}
+LIVE_DECIMALS = {"EUR/USD": 4, "Dollar (DXY)": 2, "Pétrole (WTI)": 2, "Ethereum": 2}
+
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
         "septembre", "octobre", "novembre", "décembre"]
@@ -159,7 +170,7 @@ def fetch_live_prices():
 
     now_utc = datetime.now(timezone.utc)
     out = {}
-    for name, sym in MARKETS.items():
+    for name, sym in LIVE_MARKETS.items():
         t = yf.Ticker(sym)
         intr = daily = None
         for attempt in range(4):
@@ -172,6 +183,9 @@ def fetch_live_prices():
                 print(f"{sym} tentative {attempt + 1} : {e}", file=sys.stderr)
             time.sleep(5 * (attempt + 1))
         if intr is None or not len(intr) or daily is None or len(daily) < 2:
+            if name in LIVE_EXTRA:
+                print(f"Indicateur ignoré (pas de données) : {name} ({sym})", file=sys.stderr)
+                continue
             raise RuntimeError(f"Pas de données en direct pour {name} ({sym})")
 
         last_ts = intr.index[-1]
@@ -201,13 +215,17 @@ def mock_live_prices():
         "S&P 500": {"price": 6812.3, "hour_pct": -0.05, "day_pct": 0.31, "closed": False},
         "Or": {"price": 4215.0, "hour_pct": 0.2, "day_pct": -0.55, "closed": False},
         "Bitcoin": {"price": 91200.0, "hour_pct": None, "day_pct": -1.9, "closed": True},
+        "Ethereum": {"price": 3150.4, "hour_pct": -0.3, "day_pct": -2.4, "closed": False},
+        "Dollar (DXY)": {"price": 104.32, "hour_pct": 0.02, "day_pct": 0.15, "closed": False},
+        "EUR/USD": {"price": 1.0612, "hour_pct": -0.01, "day_pct": -0.2, "closed": False},
+        "Pétrole (WTI)": {"price": 71.85, "hour_pct": 0.4, "day_pct": 1.1, "closed": False},
     }
 
 
 def live_text(data):
     lines = []
     for name, d in data.items():
-        dec = 0 if d["price"] > 10000 else 2
+        dec = LIVE_DECIMALS.get(name, 0 if d["price"] > 10000 else 2)
         day = f"{d['day_pct']:+.2f} %".replace(".", ",")
         if d["closed"]:
             lines.append(f"🔒 **{name}** : {fr_num(d['price'], dec)}\n"
@@ -217,6 +235,8 @@ def live_text(data):
             hr = "—" if d["hour_pct"] is None else f"{d['hour_pct']:+.2f} %".replace(".", ",")
             lines.append(f"{dot} **{name}** : {fr_num(d['price'], dec)}\n"
                          f"　1 h : **{hr}** · jour : **{day}**")
+        if name in ("Or", "Ethereum") and len(lines) < len(data):
+            lines.append("")  # ligne vide entre groupes : indices / crypto / macro
     return "\n".join(lines)
 
 
