@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -133,7 +134,7 @@ def fetch_market_data():
         hist = None
         for attempt in range(4):  # Yahoo refuse parfois : on réessaie
             try:
-                hist = yf.Ticker(sym).history(period="1mo", interval="1d", auto_adjust=False)
+                hist = yf.Ticker(sym).history(period="6mo", interval="1d", auto_adjust=False)
                 if len(hist):
                     break
             except Exception as e:
@@ -141,9 +142,10 @@ def fetch_market_data():
             time.sleep(5 * (attempt + 1))
         if hist is None or not len(hist):
             raise RuntimeError(f"Aucune donnée Yahoo pour {name} ({sym})")
-        closes = hist["Close"].dropna()
+        hist = hist.dropna(subset=["Close"])
         # on retire la bougie du jour (incomplète pour BTC / or)
-        closes = closes[[d.date() < today_utc for d in closes.index]]
+        hist = hist[[d.date() < today_utc for d in hist.index]]
+        closes = hist["Close"]
         if len(closes) < 3:
             raise RuntimeError(f"Pas assez de données pour {name} ({sym})")
         last_date = closes.index[-1].date()
@@ -158,8 +160,16 @@ def fetch_market_data():
             "prev": prev,
             "d1_pct": (last / prev - 1) * 100,
             "w_pct": (last / week_ref - 1) * 100,
+            "ohlc_d": _ohlc_rows(hist.tail(8)),
+            "ohlc_w": _ohlc_rows(hist.resample("W").agg(
+                {"Open": "first", "High": "max", "Low": "min", "Close": "last"}).dropna().tail(8)),
         }
     return out
+
+
+def _ohlc_rows(df):
+    return [(float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"]))
+            for _, r in df.iterrows()]
 
 
 def fetch_live_prices():
@@ -246,8 +256,14 @@ def mock_market_data():
     last_date = (datetime.now(PARIS).date() - timedelta(days=1)).isoformat()
     fake = {"Nasdaq": (23200.5, 0.42, 1.8), "S&P 500": (6812.3, 0.31, 1.1),
             "Or": (4215.0, -0.55, 2.3), "Bitcoin": (91200.0, -1.9, -4.2)}
-    return {k: {"last_date": last_date, "last": v[0], "prev": v[0] / (1 + v[1] / 100),
-                "d1_pct": v[1], "w_pct": v[2]} for k, v in fake.items()}
+    import chart
+    out = {}
+    for k, v in fake.items():
+        steps = [v[0] * (1 + (i - 7) * 0.004 * (1 if v[1] >= 0 else -1) * -1) for i in range(8)]
+        ohlc = chart._fake_ohlc(steps[:-1] + [v[0]])
+        out[k] = {"last_date": last_date, "last": v[0], "prev": v[0] / (1 + v[1] / 100),
+                  "d1_pct": v[1], "w_pct": v[2], "ohlc_d": ohlc, "ohlc_w": ohlc}
+    return out
 
 
 def ref_date(data):
@@ -706,16 +722,54 @@ def webhook_for(mode):
     return os.environ[WEBHOOK_ENVS.get(mode, "DISCORD_WEBHOOK_URL")]
 
 
-def post_discord(webhook, title, description):
-    payload = {"avatar_url": AVATAR_URL, "embeds": [{
-        "title": title, "description": description, "color": MINT,
-        "footer": {"text": DISCLAIMER},
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }]}
-    req = urllib.request.Request(
-        webhook, data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "nevo-news-bot/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+JOURS_ABR = ["LUN.", "MAR.", "MER.", "JEU.", "VEN.", "SAM.", "DIM."]
+
+
+def build_chart(mode, data, now, out_path):
+    """Image « poster » des 4 marchés (recap : séances du jour ; bilan : bougies hebdo). None si échec."""
+    try:
+        import chart
+        weekly = mode == "weekly_review"
+        sess = datetime.fromisoformat(ref_date(data))
+        if weekly:
+            monday = sess - timedelta(days=sess.weekday())
+            title, label = "BILAN DE LA SEMAINE", f"SEM. {monday:%d.%m}"
+        else:
+            title, label = "RÉCAP DE MARCHÉ", f"{JOURS_ABR[sess.weekday()]} {sess:%d.%m}"
+        cards = [{"name": name.upper(), "price": d["last"], "pct": d["w_pct" if weekly else "d1_pct"],
+                  "dec": 0 if d["last"] > 10000 else 2, "ohlc": d["ohlc_w" if weekly else "ohlc_d"]}
+                 for name, d in data.items()]
+        return chart.make_recap_chart(
+            cards, label, out_path, title=title,
+            logo_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_sur_vert.png"))
+    except Exception as e:  # le post part quand même, sans image
+        print(f"Image impossible : {e}", file=sys.stderr)
+        return None
+
+
+def post_discord(webhook, title, description, image_path=None):
+    embed = {"title": title, "description": description, "color": MINT,
+             "footer": {"text": DISCLAIMER},
+             "timestamp": datetime.now(timezone.utc).isoformat()}
+    payload = {"avatar_url": AVATAR_URL, "embeds": [embed]}
+    if not image_path:
+        req = urllib.request.Request(
+            webhook, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": "nevo-news-bot/1.0"})
+    else:
+        embed["image"] = {"url": "attachment://recap.png"}
+        boundary = "----nevo" + os.urandom(8).hex()
+        with open(image_path, "rb") as f:
+            img = f.read()
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
+                f"Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"recap.png\"\r\n"
+                f"Content-Type: image/png\r\n\r\n").encode() + img + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            webhook, data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                     "User-Agent": "nevo-news-bot/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
         r.read()
 
 
@@ -856,10 +910,15 @@ def main():
                 return 1
 
     title, description = build_post(args.mode, data, text, sources, now)
+    image = None
+    if args.mode in ("recap", "weekly_review"):
+        image = build_chart(args.mode, data, now, os.path.join(tempfile.gettempdir(), "nevo_recap.png"))
     if args.dry_run:
         print(f"# {title}\n\n{description}\n\n— {DISCLAIMER}")
+        if image:
+            print(f"\n[Image générée : {image}]")
         return 0
-    post_discord(webhook_for(args.mode), title, description)
+    post_discord(webhook_for(args.mode), title, description, image)
     print("Publié :", title)
     if args.mark:
         memo = {"question": text, "mot": extract_term(text) if args.mode == "mot" else None}.get(args.mode)
