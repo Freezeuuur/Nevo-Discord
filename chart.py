@@ -68,7 +68,15 @@ def sticker_logo(ax, x, y, size, path):
 
 
 def candles(ax, x0, x1, y0, y1, ohlc, z=6):
-    arr = np.array(ohlc, dtype=float)
+    """Bougies « clôture à clôture » : le corps va de la clôture précédente à la clôture de la période
+    (la 1re bougie part de son ouverture). Ainsi la couleur et le sens de chaque bougie sont toujours
+    ceux de la variation affichée : blanche = a clôturé au-dessus de la précédente, noire = en dessous."""
+    rows, prev_close = [], None
+    for o, h, l, c in ohlc:
+        start = o if prev_close is None else prev_close
+        rows.append((start, max(h, start, c), min(l, start, c), c))
+        prev_close = c
+    arr = np.array(rows, dtype=float)
     lo, hi = arr[:, 2].min(), arr[:, 1].max()
     span = (hi - lo) or 1.0
     py = lambda v: y1 - (v - lo) / span * (y1 - y0)
