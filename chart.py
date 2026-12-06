@@ -87,7 +87,9 @@ def candles(ax, x0, x1, y0, y1, ohlc, z=6):
         cx = x0 + step * (i + 0.5)
         ax.plot([cx, cx], [py(h), py(l)], color=INK, lw=2.4, solid_capstyle="butt", zorder=z)
         top, bot = py(max(o, c)), py(min(o, c))
-        bot = max(bot, top + 3)  # corps minimal visible
+        if bot - top < 10:  # corps trop fin : le contour noir masquerait le remplissage blanc
+            mid = (top + bot) / 2
+            top, bot = mid - 5, mid + 5
         up = c >= o
         ax.add_patch(Rectangle((cx - bw / 2, top), bw, bot - top, fc=WHITE if up else INK,
                                ec=INK, lw=2.4, zorder=z + 0.1))
