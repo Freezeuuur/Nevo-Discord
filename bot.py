@@ -33,16 +33,24 @@ MARKETS = {
     "Bitcoin": "BTC-USD",
 }
 
-# Prix en direct : les 4 marchés du récap + quelques indicateurs de contexte.
+# Prix en direct : futures (NQ, ES, GC) + Bitcoin, puis quelques indicateurs de contexte.
 # Les indicateurs « extra » sont facultatifs : s'ils manquent chez Yahoo, on les saute.
+LIVE_CORE = {
+    "NQ (Nasdaq 100)": "NQ=F",
+    "ES (S&P 500)": "ES=F",
+    "GC (Or)": "GC=F",
+    "Bitcoin": "BTC-USD",
+}
 LIVE_EXTRA = {
     "Ethereum": "ETH-USD",
     "Dollar (DXY)": "DX-Y.NYB",
     "EUR/USD": "EURUSD=X",
     "Pétrole (WTI)": "CL=F",
 }
-LIVE_MARKETS = {**MARKETS, **LIVE_EXTRA}
-LIVE_DECIMALS = {"EUR/USD": 4, "Dollar (DXY)": 2, "Pétrole (WTI)": 2, "Ethereum": 2}
+LIVE_MARKETS = {**LIVE_CORE, **LIVE_EXTRA}
+LIVE_DECIMALS = {"NQ (Nasdaq 100)": 2, "ES (S&P 500)": 2, "GC (Or)": 2, "EUR/USD": 4,
+                 "Dollar (DXY)": 2, "Pétrole (WTI)": 2, "Ethereum": 2}
+LIVE_GROUP_END = ("GC (Or)", "Ethereum")  # ligne vide après ces lignes : futures / crypto / macro
 
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
@@ -212,10 +220,20 @@ def fetch_live_prices():
                 hour_pct = (price / float(ref.iloc[-1]) - 1) * 100
 
         # clôture de référence pour la journée
-        if daily.index[-1].date() == last_ts.date():
-            prev_close = float(daily.iloc[-2])
-        else:
-            prev_close = float(daily.iloc[-1])
+        prev_close = None
+        if sym.endswith("=F"):
+            # futures : le « jour » démarre la veille au soir, on prend le règlement précédent de Yahoo
+            try:
+                pc = float(t.fast_info["previous_close"])
+                if pc > 0:
+                    prev_close = pc
+            except Exception as e:
+                print(f"{sym} : règlement précédent indisponible ({e}), repli sur les clôtures", file=sys.stderr)
+        if prev_close is None:
+            if daily.index[-1].date() == last_ts.date():
+                prev_close = float(daily.iloc[-2])
+            else:
+                prev_close = float(daily.iloc[-1])
         out[name] = {"price": price, "hour_pct": hour_pct,
                      "day_pct": (price / prev_close - 1) * 100, "closed": closed}
     return out
@@ -223,10 +241,10 @@ def fetch_live_prices():
 
 def mock_live_prices():
     return {
-        "Nasdaq": {"price": 23200.5, "hour_pct": 0.12, "day_pct": 0.42, "closed": False},
-        "S&P 500": {"price": 6812.3, "hour_pct": -0.05, "day_pct": 0.31, "closed": False},
-        "Or": {"price": 4215.0, "hour_pct": 0.2, "day_pct": -0.55, "closed": False},
-        "Bitcoin": {"price": 91200.0, "hour_pct": None, "day_pct": -1.9, "closed": True},
+        "NQ (Nasdaq 100)": {"price": 25140.25, "hour_pct": 0.12, "day_pct": 0.42, "closed": False},
+        "ES (S&P 500)": {"price": 6812.5, "hour_pct": -0.05, "day_pct": 0.31, "closed": False},
+        "GC (Or)": {"price": 4215.1, "hour_pct": 0.2, "day_pct": -0.55, "closed": False},
+        "Bitcoin": {"price": 91200.0, "hour_pct": -0.2, "day_pct": -1.9, "closed": False},
         "Ethereum": {"price": 3150.4, "hour_pct": -0.3, "day_pct": -2.4, "closed": False},
         "Dollar (DXY)": {"price": 104.32, "hour_pct": 0.02, "day_pct": 0.15, "closed": False},
         "EUR/USD": {"price": 1.0612, "hour_pct": -0.01, "day_pct": -0.2, "closed": False},
@@ -247,7 +265,7 @@ def live_text(data):
             hr = "—" if d["hour_pct"] is None else f"{d['hour_pct']:+.2f} %".replace(".", ",")
             lines.append(f"{dot} **{name}** : {fr_num(d['price'], dec)}\n"
                          f"　1 h : **{hr}** · jour : **{day}**")
-        if name in ("Or", "Ethereum") and len(lines) < len(data):
+        if name in LIVE_GROUP_END and len(lines) < len(data):
             lines.append("")  # ligne vide entre groupes : indices / crypto / macro
     return "\n".join(lines)
 
