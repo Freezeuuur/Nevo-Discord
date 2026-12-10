@@ -5,12 +5,13 @@
     "GS",
     "CVX"
   ],
-  "mot": "2026-12-09",
+  "mot": "2026-12-10",
   "mot_history": [
     "Stop loss",
     "Support",
     "Halving",
-    "PER"
+    "PER",
+    "DCA"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2026-12-10",
