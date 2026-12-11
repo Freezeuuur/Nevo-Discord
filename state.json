@@ -5,13 +5,14 @@
     "GS",
     "CVX"
   ],
-  "mot": "2026-12-10",
+  "mot": "2026-12-11",
   "mot_history": [
     "Stop loss",
     "Support",
     "Halving",
     "PER",
-    "DCA"
+    "DCA",
+    "Taille de position"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2026-12-11",
