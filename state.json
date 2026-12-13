@@ -5,7 +5,7 @@
     "GS",
     "CVX"
   ],
-  "mot": "2026-12-12",
+  "mot": "2026-12-13",
   "mot_history": [
     "Stop loss",
     "Support",
@@ -13,7 +13,8 @@
     "PER",
     "DCA",
     "Taille de position",
-    "Taux directeur"
+    "Taux directeur",
+    "FOMO"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2026-12-12",
