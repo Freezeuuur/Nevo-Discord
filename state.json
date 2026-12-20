@@ -6,7 +6,7 @@
     "CVX",
     "QCOM"
   ],
-  "mot": "2026-12-19",
+  "mot": "2026-12-20",
   "mot_history": [
     "Stop loss",
     "Support",
@@ -21,7 +21,8 @@
     "Marge nette",
     "R\u00e9\u00e9quilibrage",
     "Revenge trading",
-    "Courbe des taux invers\u00e9e"
+    "Courbe des taux invers\u00e9e",
+    "Spread"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2026-12-20",
