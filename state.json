@@ -7,7 +7,7 @@
     "QCOM",
     "GOOGL"
   ],
-  "mot": "2026-12-22",
+  "mot": "2026-12-23",
   "mot_history": [
     "Stop loss",
     "Support",
@@ -25,7 +25,8 @@
     "Courbe des taux invers\u00e9e",
     "Spread",
     "Cassure",
-    "Frais de gas"
+    "Frais de gas",
+    "Free cash flow"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2026-12-23",
