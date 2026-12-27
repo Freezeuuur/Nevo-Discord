@@ -7,7 +7,7 @@
     "QCOM",
     "GOOGL"
   ],
-  "mot": "2026-12-26",
+  "mot": "2026-12-27",
   "mot_history": [
     "Stop loss",
     "Support",
@@ -29,7 +29,8 @@
     "Free cash flow",
     "Frais courants",
     "Drawdown",
-    "Corr\u00e9lation"
+    "Corr\u00e9lation",
+    "Ordre limite"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2026-12-25",
