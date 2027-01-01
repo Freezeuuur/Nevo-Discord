@@ -8,7 +8,7 @@
     "GOOGL",
     "LLY"
   ],
-  "mot": "2026-12-31",
+  "mot": "2027-01-01",
   "mot_history": [
     "Stop loss",
     "Support",
@@ -34,7 +34,8 @@
     "Ordre limite",
     "Ratio risque/rendement",
     "Avantage concurrentiel",
-    "Int\u00e9r\u00eats compos\u00e9s"
+    "Int\u00e9r\u00eats compos\u00e9s",
+    "Aversion \u00e0 la perte"
   ],
   "prix_message_id": "1578894061765402637",
   "question": "2027-01-01",
